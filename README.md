@@ -6,10 +6,24 @@ to see the integration in action. It authenticates via a Salesforce
 then **reads and writes meetings** (standard `Event` records) associated
 with a `Contact` in your org.
 
-The whole demo runs as a CLI with five subcommands:
+The PoC supports **two authentication methods** so you can see how the
+integration would fit different deployment models:
+
+- **Option A — Customer-side ECA + Client Credentials Flow.**
+  You create an External Client App in your own org and hand the Consumer
+  Key/Secret to the integration. The integration runs as a designated
+  *Run As* user you choose. No browser consent screen.
+- **Option B — Vendor-side ECA + OAuth Web Server Flow.**
+  The service provider hosts the External Client App in their org. You
+  authorize it once via a browser consent screen (`python main.py login`).
+  The integration runs as the user who authorized.
+
+Pick whichever fits your deployment story. The CLI subcommands are
+identical either way:
 
 | Command | What it does |
 | --- | --- |
+| `login` | (Option B only) Authorize the vendor app via OAuth in a browser |
 | `setup-demo-data` | Creates a sample `Account` + `Contact` to demo against |
 | `contacts` | Searches existing `Contact` records by name |
 | `list-meetings` | Lists meetings linked to a Contact |
@@ -21,7 +35,8 @@ exact OAuth and REST API calls made against your org are easy to inspect.
 
 ```
 sf-py-poc/
-├── sf_client.py    # OAuth + REST helpers
+├── sf_client.py    # OAuth + REST helpers (dispatches on SF_AUTH_METHOD)
+├── auth_oauth.py   # Web Server OAuth Flow with PKCE (Option B)
 ├── meetings.py     # List/create/update Events for a Contact
 ├── seed.py         # Create demo Account + Contact
 ├── main.py         # CLI entry point
@@ -37,7 +52,25 @@ sf-py-poc/
 
 ---
 
-## 1. Create the External Client App in your Salesforce org
+## 1. Set up authentication
+
+Pick the option that matches how the integration will run.
+
+| | Option A (Client Credentials) | Option B (Web Server OAuth) |
+| --- | --- | --- |
+| ECA lives in | **Your** org | The **service provider's** org |
+| You create an ECA? | Yes (steps below) | No — vendor handles it |
+| Setup steps in **your** Salesforce Setup pages | ~5 minutes | None |
+| Consent screen | None | Once, in a browser |
+| Runs as | A *Run As* user you pick | The user who authorized |
+| You configure | `SF_CLIENT_ID`, `SF_CLIENT_SECRET`, `SF_LOGIN_URL` | `SF_VENDOR_CLIENT_ID`, `SF_VENDOR_CLIENT_SECRET`, `SF_LOGIN_URL` |
+
+Skip to [Option B](#option-b-vendor-side-eca--oauth-web-server-flow) if the
+service provider will host the integration. Otherwise continue with Option A.
+
+---
+
+## Option A: Customer-side ECA + Client Credentials Flow
 
 > External Client Apps (ECAs) are the modern replacement for Connected Apps.
 > The Client Credentials Flow lets a server authenticate without a user
@@ -102,6 +135,53 @@ The Run As user lives on the **Policy**, not on the app itself.
 3. Copy:
    - **Consumer Key**  →  `SF_CLIENT_ID`
    - **Consumer Secret** →  `SF_CLIENT_SECRET`
+
+Set `SF_AUTH_METHOD=client_credentials` in your `.env` (this is the default).
+
+---
+
+## Option B: Vendor-side ECA + OAuth Web Server Flow
+
+In this model, the service provider has already created the External Client
+App in **their** org. You don't touch your Salesforce Setup pages at all —
+you just approve the app once in a browser and tokens are cached locally
+for subsequent runs.
+
+### 1e. Get credentials from the service provider
+
+The team running the integration will give you:
+
+- A **Consumer Key**  →  `SF_VENDOR_CLIENT_ID`
+- A **Consumer Secret**  →  `SF_VENDOR_CLIENT_SECRET`
+- A login URL for `SF_LOGIN_URL` — typically `https://login.salesforce.com`
+  (or `https://test.salesforce.com` for sandboxes).
+
+Set in your `.env`:
+
+```
+SF_AUTH_METHOD=web_server
+SF_LOGIN_URL=https://login.salesforce.com
+SF_VENDOR_CLIENT_ID=<from the team>
+SF_VENDOR_CLIENT_SECRET=<from the team>
+```
+
+### 1f. Authorize the app
+
+Run the one-time login command:
+
+```bash
+python main.py login
+```
+
+Your default browser opens to the Salesforce consent screen. Log into your
+org and approve the requested scopes. The PoC catches the redirect on
+`http://localhost:1717/callback`, exchanges the code for tokens, and
+stores them in `./tokens.json` (mode 0600).
+
+> The cached refresh token is good for as long as your org's session
+> policy allows (typically up to 90 days of inactivity). Subsequent
+> `list-meetings` / `create-meeting` calls reuse it transparently — you
+> only run `login` again if the token is revoked or expires.
 
 ---
 

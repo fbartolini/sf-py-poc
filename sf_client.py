@@ -1,7 +1,11 @@
-"""Salesforce REST client using the OAuth 2.0 Client Credentials flow.
+"""Salesforce REST client + OAuth helpers.
 
-Designed for server-to-server integrations driven by a Salesforce
-External Client App that has Client Credentials Flow enabled.
+Supports two auth methods, selected by the SF_AUTH_METHOD env var:
+
+  - 'client_credentials' (default) — customer-side ECA, server-to-server,
+    runs as a designated Run As user. See `authenticate_client_credentials`.
+  - 'web_server' — service-provider-side ECA, customer authorizes via the
+    browser. Runs as the authorizing user. See `auth_oauth.py`.
 """
 from __future__ import annotations
 
@@ -33,14 +37,14 @@ class SalesforceSession:
         return f"{self.instance_url}/services/data/{self.api_version}{path}"
 
 
-def authenticate(
+def authenticate_client_credentials(
     *,
     login_url: str,
     client_id: str,
     client_secret: str,
     api_version: str = DEFAULT_API_VERSION,
 ) -> SalesforceSession:
-    """Exchange Consumer Key + Secret for an access token."""
+    """Exchange Consumer Key + Secret for an access token (Client Credentials)."""
     token_url = login_url.rstrip("/") + "/services/oauth2/token"
     resp = requests.post(
         token_url,
@@ -65,18 +69,49 @@ def authenticate(
 
 
 def authenticate_from_env() -> SalesforceSession:
-    """Build a session from SF_LOGIN_URL / SF_CLIENT_ID / SF_CLIENT_SECRET."""
+    """Dispatch to the right auth flow based on SF_AUTH_METHOD."""
+    method = os.environ.get("SF_AUTH_METHOD", "client_credentials").strip().lower()
+    api_version = os.environ.get("SF_API_VERSION", DEFAULT_API_VERSION)
+
+    if method in ("client_credentials", "client-credentials", "cc"):
+        return _from_env_client_credentials(api_version)
+    if method in ("web_server", "web-server", "oauth", "authorization_code"):
+        return _from_env_web_server(api_version)
+    raise RuntimeError(
+        f"Unknown SF_AUTH_METHOD: {method!r}. "
+        f"Expected 'client_credentials' or 'web_server'."
+    )
+
+
+def _from_env_client_credentials(api_version: str) -> SalesforceSession:
     required = ("SF_LOGIN_URL", "SF_CLIENT_ID", "SF_CLIENT_SECRET")
     missing = [name for name in required if not os.environ.get(name)]
     if missing:
         raise RuntimeError(
-            "Missing required environment variables: " + ", ".join(missing)
+            "SF_AUTH_METHOD=client_credentials but missing: " + ", ".join(missing)
         )
-    return authenticate(
+    return authenticate_client_credentials(
         login_url=os.environ["SF_LOGIN_URL"],
         client_id=os.environ["SF_CLIENT_ID"],
         client_secret=os.environ["SF_CLIENT_SECRET"],
-        api_version=os.environ.get("SF_API_VERSION", DEFAULT_API_VERSION),
+        api_version=api_version,
+    )
+
+
+def _from_env_web_server(api_version: str) -> SalesforceSession:
+    # Local import to avoid an import cycle (auth_oauth imports from sf_client).
+    from auth_oauth import authenticate_with_cached_refresh_token
+
+    required = ("SF_VENDOR_CLIENT_ID", "SF_VENDOR_CLIENT_SECRET")
+    missing = [name for name in required if not os.environ.get(name)]
+    if missing:
+        raise RuntimeError(
+            "SF_AUTH_METHOD=web_server but missing: " + ", ".join(missing)
+        )
+    return authenticate_with_cached_refresh_token(
+        client_id=os.environ["SF_VENDOR_CLIENT_ID"],
+        client_secret=os.environ["SF_VENDOR_CLIENT_SECRET"],
+        api_version=api_version,
     )
 
 

@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import datetime
 
 from dotenv import load_dotenv
 
+from auth_oauth import login_and_cache_tokens
 from meetings import (
     create_meeting_for_contact,
     find_contacts,
@@ -35,6 +37,24 @@ def _dump(records) -> None:
 
 def _parse_iso(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def cmd_login(args: argparse.Namespace) -> None:
+    required = ("SF_LOGIN_URL", "SF_VENDOR_CLIENT_ID", "SF_VENDOR_CLIENT_SECRET")
+    missing = [n for n in required if not os.environ.get(n)]
+    if missing:
+        raise RuntimeError(
+            "Missing required environment variables for OAuth login: "
+            + ", ".join(missing)
+        )
+    tokens = login_and_cache_tokens(
+        login_url=os.environ["SF_LOGIN_URL"],
+        client_id=os.environ["SF_VENDOR_CLIENT_ID"],
+        client_secret=os.environ["SF_VENDOR_CLIENT_SECRET"],
+    )
+    print("Authorized. Tokens cached to ./tokens.json.")
+    print(f"  instance_url: {tokens['instance_url']}")
+    print("Set SF_AUTH_METHOD=web_server in your .env to use this session.")
 
 
 def cmd_contacts(args: argparse.Namespace) -> None:
@@ -97,6 +117,12 @@ def cmd_update_meeting(args: argparse.Namespace) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Salesforce meetings PoC")
     sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_login = sub.add_parser(
+        "login",
+        help="OAuth Web Server Flow — authorize the vendor app to access your org",
+    )
+    p_login.set_defaults(func=cmd_login)
 
     p_contacts = sub.add_parser("contacts", help="Search Contact records")
     p_contacts.add_argument("--query", help="Filter on Contact.Name LIKE")
